@@ -1,0 +1,211 @@
+name: Rinho image
+
+# Builds the traccar-rinho image (server from this checkout + web from the private traccar-web-f)
+# and pushes it to GHCR as ghcr.io/<owner>/traccar-rinho:<version>-<N>, the tag production uses.
+# Setup and how the VPS pulls it: docs/plans/ghcr-image-build.md in the TraccarSatelital repo.
+#
+#   git tag rinho-6.16.0-11 <commit on rinho> && git push fork rinho-6.16.0-11
+#
+# The web commit comes from .github/rinho/web-ref (pinned, so a tag always rebuilds the same
+# image); a manual run can override it. Needs the secret WEB_REPO_TOKEN (read-only access to
+# traccar-web-f).
+
+on:
+  push:
+    tags: ['rinho-*']
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag, for example 6.16.0-11'
+        required: true
+        type: string
+      web_ref:
+        description: 'traccar-web-f commit (default: .github/rinho/web-ref)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rinho-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      EVENT_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+      INPUT_TAG: ${{ inputs.image_tag }}
+      INPUT_WEB_REF: ${{ inputs.web_ref }}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      owner: ${{ steps.tag.outputs.owner }}
+    steps:
+      - name: Resolve the image tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ -n "$EVENT_TAG" ]; then
+            tag="${EVENT_TAG#rinho-}"
+          else
+            tag="$INPUT_TAG"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$'; then
+            echo "::error::Image tag '$tag' is not like 6.16.0-11"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      # Full history: the check below needs rinho's ancestry
+      - name: Check out the server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the commit is on branch rinho and the version matches the base image
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/rinho; then
+            echo "::error::$GITHUB_SHA is not on branch rinho"
+            exit 1
+          fi
+          base=$(sed -n 's/^ARG BASE=.*traccar:\(.*\)$/\1/p' .github/rinho/Containerfile)
+          [ "${TAG%-*}" = "$base" ] || { echo "::error::Tag $TAG does not start with the base image version $base"; exit 1; }
+
+      - name: Resolve the web commit
+        id: web
+        run: |
+          set -euo pipefail
+          ref="${INPUT_WEB_REF:-$(tr -d '[:space:]' < .github/rinho/web-ref)}"
+          printf '%s' "$ref" | grep -Eq '^[0-9a-f]{7,40}$' || { echo "::error::Web ref '$ref' is not a commit hash"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the web (private repository)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/traccar-web-f
+          ref: ${{ steps.web.outputs.ref }}
+          token: ${{ secrets.WEB_REPO_TOKEN }}
+          path: web-src
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Build the server jar
+        run: ./gradlew jar --no-daemon -q
+
+      - name: Build the web
+        working-directory: web-src
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          git rev-parse HEAD > build/.commit
+
+      - name: Assemble the build context
+        run: |
+          set -euo pipefail
+          mkdir -p stage/templates/notifications
+          cp target/tracker-server.jar stage/
+          cp -r templates/notifications/en templates/notifications/es stage/templates/notifications/
+          cp -r web-src/build stage/web
+          cp .github/rinho/Containerfile stage/Containerfile
+          cat stage/web/.commit
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage
+          path: stage
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  # Only trusted steps run here (no npm or Gradle): download, check, log in, push.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ needs.build.outputs.owner }}/traccar-rinho:${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage
+          path: stage
+
+      - id: web
+        name: Read the web commit
+        run: echo "commit=$(tr -d '[:space:]' < stage/web/.commit)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite an existing tag
+        run: |
+          set +e
+          out=$(docker buildx imagetools inspect "$IMAGE" 2>&1)
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::$IMAGE already exists; tags are immutable, bump N"
+            exit 1
+          fi
+          # Only "not found" counts as absent; anything else (auth, network) fails closed
+          if ! printf '%s' "$out" | grep -Eqi 'not found|MANIFEST_UNKNOWN|NAME_UNKNOWN'; then
+            echo "::error::Could not tell if $IMAGE exists: $out"
+            exit 1
+          fi
+
+      - name: Build the image locally and check it
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: stage
+          file: stage/Containerfile
+          load: true
+          tags: traccar-rinho:check
+
+      - name: Check the contents
+        run: |
+          docker run --rm --entrypoint sh traccar-rinho:check -c '
+            set -e
+            test -s /opt/traccar/tracker-server.jar
+            test -s /opt/traccar/web/index.html
+            test -s /opt/traccar/web/.commit
+            test -s /opt/traccar/templates/notifications/es/alarm.vm
+            cat /opt/traccar/web/.commit'
+
+      - name: Push to GHCR
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: stage
+          file: stage/Containerfile
+          push: true
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.build.outputs.tag }}
+            ar.favaron.web-commit=${{ steps.web.outputs.commit }}
