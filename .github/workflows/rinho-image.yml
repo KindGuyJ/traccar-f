@@ -7,8 +7,9 @@ name: Rinho image
 #   git tag rinho-6.16.0-11 <commit on rinho> && git push fork rinho-6.16.0-11
 #
 # The web commit comes from .github/rinho/web-ref (pinned, so a tag always rebuilds the same
-# image); a manual run can override it. Needs the secret WEB_REPO_TOKEN (read-only access to
-# traccar-web-f).
+# image); a manual run can override it. Needs the secrets WEB_REPO_TOKEN (read-only access to
+# traccar-web-f) and STAGE_KEY (random; encrypts the build context passed between the jobs).
+# Only GitHub-owned actions are used, so the repo's Actions policy can allow just those.
 
 on:
   push:
@@ -127,15 +128,28 @@ jobs:
           cp .github/rinho/Containerfile stage/Containerfile
           cat stage/web/.commit
 
+      # Artifacts of a public repository can be downloaded by any GitHub user, and this one holds
+      # the built private web: only the encrypted archive leaves the runner.
+      - name: Encrypt the build context
+        env:
+          STAGE_KEY: ${{ secrets.STAGE_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$STAGE_KEY" ] || { echo "::error::Secret STAGE_KEY is not set"; exit 1; }
+          mkdir handoff
+          tar -C stage -czf - . \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STAGE_KEY -out handoff/stage.tgz.enc
+          rm -rf stage
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage
-          path: stage
-          include-hidden-files: true
+          path: handoff/stage.tgz.enc
           retention-days: 1
           if-no-files-found: error
 
-  # Only trusted steps run here (no npm or Gradle): download, check, log in, push.
+  # Only trusted steps run here (no npm or Gradle, no third-party actions): download, decrypt,
+  # build, check, log in, push. The docker CLI is preinstalled on the runner.
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -149,24 +163,34 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stage
-          path: stage
+          path: handoff
+
+      - name: Decrypt the build context
+        env:
+          STAGE_KEY: ${{ secrets.STAGE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir stage
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STAGE_KEY -in handoff/stage.tgz.enc \
+            | tar -C stage -xzf -
 
       - id: web
         name: Read the web commit
-        run: echo "commit=$(tr -d '[:space:]' < stage/web/.commit)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          commit=$(tr -d '[:space:]' < stage/web/.commit)
+          printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::Bad web commit '$commit'"; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Refuse to overwrite an existing tag
         run: |
           set +e
-          out=$(docker buildx imagetools inspect "$IMAGE" 2>&1)
+          out=$(docker manifest inspect "$IMAGE" 2>&1)
           rc=$?
           set -e
           if [ "$rc" -eq 0 ]; then
@@ -174,22 +198,28 @@ jobs:
             exit 1
           fi
           # Only "not found" counts as absent; anything else (auth, network) fails closed
-          if ! printf '%s' "$out" | grep -Eqi 'not found|MANIFEST_UNKNOWN|NAME_UNKNOWN'; then
+          if ! printf '%s' "$out" | grep -Eqi 'not found|no such manifest|manifest unknown|MANIFEST_UNKNOWN|NAME_UNKNOWN'; then
             echo "::error::Could not tell if $IMAGE exists: $out"
             exit 1
           fi
 
-      - name: Build the image locally and check it
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: stage
-          file: stage/Containerfile
-          load: true
-          tags: traccar-rinho:check
+      - name: Build the image
+        env:
+          REVISION: ${{ github.sha }}
+          VERSION: ${{ needs.build.outputs.tag }}
+          WEB_COMMIT: ${{ steps.web.outputs.commit }}
+        run: |
+          set -euo pipefail
+          docker build --pull -f stage/Containerfile -t "$IMAGE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "ar.favaron.web-commit=$WEB_COMMIT" \
+            stage
 
       - name: Check the contents
         run: |
-          docker run --rm --entrypoint sh traccar-rinho:check -c '
+          docker run --rm --entrypoint sh "$IMAGE" -c '
             set -e
             test -s /opt/traccar/tracker-server.jar
             test -s /opt/traccar/web/index.html
@@ -197,15 +227,10 @@ jobs:
             test -s /opt/traccar/templates/notifications/es/alarm.vm
             cat /opt/traccar/web/.commit'
 
+      # The image pushed is the one just checked
       - name: Push to GHCR
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: stage
-          file: stage/Containerfile
-          push: true
-          tags: ${{ env.IMAGE }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ needs.build.outputs.tag }}
-            ar.favaron.web-commit=${{ steps.web.outputs.commit }}
+        run: docker push "$IMAGE"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
