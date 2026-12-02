@@ -1,0 +1,12 @@
+# Image traccar-rinho: the official Traccar image with our server jar, mail templates and web.
+# Same result as infra/vps/traccar/Containerfile in the TraccarSatelital repo (the VPS build), but
+# here everything is already built by .github/workflows/rinho-image.yml and arrives in the
+# context: tracker-server.jar, templates/notifications/{en,es}/ and web/ (web/.commit says which
+# traccar-web-f commit it comes from). JRE and lib/ stay the official ones.
+ARG BASE=docker.io/traccar/traccar:6.16.0
+FROM ${BASE}
+COPY tracker-server.jar /opt/traccar/tracker-server.jar
+COPY templates/notifications/en/ /opt/traccar/templates/notifications/en/
+COPY templates/notifications/es/ /opt/traccar/templates/notifications/es/
+RUN rm -rf /opt/traccar/web
+COPY web/ /opt/traccar/web/
