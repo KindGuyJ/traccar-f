@@ -35,6 +35,7 @@ import jakarta.inject.Singleton;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.Entity;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.Map;
@@ -79,7 +80,7 @@ public class NotificatorMail extends Notificator {
             return true;
         }
         try {
-            return Instant.parse(raw).isAfter(Instant.now());
+            return OffsetDateTime.parse(raw).toInstant().isAfter(Instant.now());
         } catch (DateTimeParseException e) {
             return false;
         }

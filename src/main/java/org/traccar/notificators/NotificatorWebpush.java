@@ -93,6 +93,7 @@ public class NotificatorWebpush extends Notificator {
         if (position != null) {
             alert.put("latitude", position.getLatitude());
             alert.put("longitude", position.getLongitude());
+            alert.put("dtcs", position.getString(Position.KEY_DTCS));
         }
 
         var request = client.target(url).request().header("X-Alerts-Secret", secret);
