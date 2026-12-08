@@ -34,14 +34,16 @@ public class TaipProtocolDecoderTest extends ProtocolTest {
                         .outdated(true)
                         .attribute(Position.KEY_EVENT, 0)
                         .attribute("dtcCount", 2)
-                        .attribute(Position.KEY_DTCS, "SPN100-FMI1 SPN1761-FMI1"));
+                        .attribute(Position.KEY_DTCS, "SPN100-FMI1 SPN1761-FMI1")
+                        .attribute(Position.KEY_ALARM, Position.ALARM_FAULT));
 
         verifyDecode(decoder, text(
                 ">RDF00010926104233;1;O:00:P0301:0:0;#0101;ID=1234;*00<"),
                 position(Checks.ATTRIBUTES)
                         .outdated(true)
                         .attribute("dtcCount", 1)
-                        .attribute(Position.KEY_DTCS, "P0301"));
+                        .attribute(Position.KEY_DTCS, "P0301")
+                        .attribute(Position.KEY_ALARM, Position.ALARM_FAULT));
 
         verifyDecode(decoder, text(
                 ">RDF0A020826150233;0;#0102;ID=1234;*00<"),

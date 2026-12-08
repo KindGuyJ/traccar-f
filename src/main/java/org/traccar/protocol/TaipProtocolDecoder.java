@@ -299,6 +299,7 @@ public class TaipProtocolDecoder extends BaseProtocolDecoder {
         }
         if (!faults.isEmpty()) {
             position.set(Position.KEY_DTCS, String.join(" ", faults));
+            position.addAlarm(Position.ALARM_FAULT);
         }
 
         Position result = decodeAttributes(
