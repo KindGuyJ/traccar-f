@@ -85,6 +85,7 @@ public class NotificatorWebpush extends Notificator {
             }
             alert.put("deviceId", event.getDeviceId());
             alert.put("deviceName", device != null ? device.getName() : null);
+            alert.put("mutedUntil", device != null ? device.getString("app.alertsMutedUntil") : null);
             alert.put("alarm", event.getString(Position.KEY_ALARM));
         }
         alert.put("subject", message.subject());
