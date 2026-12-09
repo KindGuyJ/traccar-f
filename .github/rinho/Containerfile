@@ -3,7 +3,7 @@
 # here everything is already built by .github/workflows/rinho-image.yml and arrives in the
 # context: tracker-server.jar, templates/notifications/{en,es}/ and web/ (web/.commit says which
 # traccar-web-f commit it comes from). JRE and lib/ stay the official ones.
-ARG BASE=docker.io/traccar/traccar:6.16.0
+ARG BASE=docker.io/traccar/traccar:6.18.1
 FROM ${BASE}
 COPY tracker-server.jar /opt/traccar/tracker-server.jar
 COPY templates/notifications/en/ /opt/traccar/templates/notifications/en/

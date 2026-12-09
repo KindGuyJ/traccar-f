@@ -4,7 +4,12 @@ name: Rinho image
 # and pushes it to GHCR as ghcr.io/<owner>/traccar-rinho:<version>-<N>, the tag production uses.
 # Setup and how the VPS pulls it: docs/plans/ghcr-image-build.md in the TraccarSatelital repo.
 #
-#   git tag rinho-6.16.0-11 <commit on rinho> && git push fork rinho-6.16.0-11
+#   git tag rinho-6.18.1-1 <commit on rinho or rinho-<version>> && git push fork rinho-6.18.1-1
+#
+# The tagged commit must be on branch rinho or on a version branch like rinho-6.16 or rinho-6.18
+# (an upgrade before it replaces rinho, or a hotfix for the release production still runs), and the
+# tag must start with the Containerfile's base version. This catches mistakes such as tagging a PR
+# branch; it isn't a security boundary, since the workflow runs from the tagged commit.
 #
 # The web commit comes from .github/rinho/web-ref (pinned, so a tag always rebuilds the same
 # image); a manual run can override it. Needs the secrets WEB_REPO_TOKEN (read-only access to
@@ -17,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: 'Image tag, for example 6.16.0-11'
+        description: 'Image tag, for example 6.18.1-1'
         required: true
         type: string
       web_ref:
@@ -56,26 +61,28 @@ jobs:
             tag="$INPUT_TAG"
           fi
           if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$'; then
-            echo "::error::Image tag '$tag' is not like 6.16.0-11"
+            echo "::error::Image tag '$tag' is not like 6.18.1-1"
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
-      # Full history: the check below needs rinho's ancestry
+      # Full history and all branches: the check below looks for the branches that contain the commit
       - name: Check out the server
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check the commit is on branch rinho and the version matches the base image
+      - name: Check the commit is on rinho or rinho-<version> and the version matches the base image
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/rinho; then
-            echo "::error::$GITHUB_SHA is not on branch rinho"
+          # In a variable, not piped: grep -q exiting early must not fail git under pipefail
+          branches=$(git branch -r --contains "$GITHUB_SHA" --format='%(refname:short)')
+          if ! printf '%s\n' "$branches" | grep -Eq '^origin/rinho(-[0-9]+(\.[0-9]+)*)?$'; then
+            echo "::error::$GITHUB_SHA is not on branch rinho or a rinho-<version> branch"
             exit 1
           fi
           base=$(sed -n 's/^ARG BASE=.*traccar:\(.*\)$/\1/p' .github/rinho/Containerfile)
