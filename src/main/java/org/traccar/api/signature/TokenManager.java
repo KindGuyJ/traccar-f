@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 public class TokenManager {
 
     private static final int DEFAULT_EXPIRATION_DAYS = 7;
+    private static final int PASSWORD_EXPIRATION_MINUTES = 60;
 
     private final ObjectMapper objectMapper;
     private final CryptoManager cryptoManager;
@@ -84,7 +85,10 @@ public class TokenManager {
         data.userId = userId;
         data.purpose = purpose;
         data.id = random.nextLong() & Long.MAX_VALUE;
-        if (expiration != null) {
+        if (purpose == TokenPurpose.PASSWORD) {
+            data.expiration = new Date(
+                    System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(PASSWORD_EXPIRATION_MINUTES));
+        } else if (expiration != null) {
             data.expiration = expiration;
         } else {
             data.expiration = new Date(System.currentTimeMillis() + TimeUnit.DAYS.toMillis(DEFAULT_EXPIRATION_DAYS));
@@ -104,6 +108,12 @@ public class TokenManager {
         }
         checkRevoked(data.getId());
         return data;
+    }
+
+    public void revokeToken(long tokenId) throws StorageException {
+        RevokedToken revokedToken = new RevokedToken();
+        revokedToken.setId(tokenId);
+        storage.addObject(revokedToken, new Request(new Columns.Include("id")));
     }
 
     public void checkRevoked(long tokenId) throws StorageException {
